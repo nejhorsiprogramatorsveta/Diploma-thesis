@@ -234,7 +234,11 @@ class SelfImaging:
         self.phi = np.arctan2(self.Y, self.X)
         self.R = R
         self.alpha = k * n0/b
-        self.modes = self.allowed_modes()
+        # parts of the LG mode that depend only on the grid, shared by all modes
+        self.alf_r2 = self.alpha * self.r**2
+        self.gauss = np.exp(-self.alf_r2 / 2)
+        self._exp_ilphi_cache = {}   # l -> exp(i*l*phi), filled on demand
+        self.modes = np.array(self.allowed_modes())
         self._precalculate_beta_LG()
         self._precalculate_LG_modes()
         self._precalculate_c_pl()
@@ -248,13 +252,22 @@ class SelfImaging:
 
             for p in range(p_max + 1):
                 modes.append((p, l))
+        print("Number of allowed modes:",len(modes))
         return modes
     
-    def beta_LG(self, p : int, l : int):
-        return np.sqrt(self.k**2 * self.n0**2 - 2 * self.alpha*(2*p + abs(l) + 1))
+    def beta_LG(self, p, l):
+        """Propagation constant; p, l can be scalars or arrays of equal shape."""
+        return np.sqrt(self.k**2 * self.n0**2 - 2 * self.alpha*(2*p + np.abs(l) + 1))
     
     def K_pl(self, l : int, p : int, alpha : float):
         return np.sqrt(alpha * factorial(p) / (np.pi * factorial( p + abs(l))))
+
+    def exp_ilphi(self, l : int) -> np.ndarray:
+        """exp(i*l*phi); computed once per l, then reused from the cache."""
+        l = int(l)
+        if l not in self._exp_ilphi_cache:
+            self._exp_ilphi_cache[l] = np.exp(1j * l * self.phi)
+        return self._exp_ilphi_cache[l]
 
     def LG_mode(self,p : int, l : int) -> np.ndarray:
         N = 2*p + abs(l)
@@ -264,16 +277,15 @@ class SelfImaging:
         
         C = self.K_pl(l, p, self.alpha)
 
-        psi_LG = C*(self.alpha * self.r**2)**(abs(l)/2)*\
-        np.exp(-self.alpha * self.r**2 / 2)*\
-        sp.special.eval_genlaguerre(p, abs(l), self.alpha * self.r**2)*\
-        np.exp(1j * l * self.phi)
+        psi_LG = C*self.alf_r2**(abs(l)/2)*\
+                self.gauss*\
+                sp.special.eval_genlaguerre(p, abs(l), self.alf_r2)*\
+                self.exp_ilphi(l)
         return psi_LG
 
     def _precalculate_beta_LG(self):
-        self.beta_LG_values = np.zeros((len(self.modes)), dtype=float)
-        for i, (p, l) in enumerate(self.modes):
-            self.beta_LG_values[i] = self.beta_LG(p, l)
+        p, l = self.modes[:, 0], self.modes[:, 1]
+        self.beta_LG_values = self.beta_LG(p, l)
         print("Finished calculating Betas")
 
 
@@ -283,13 +295,17 @@ class SelfImaging:
             self.LG_modes[..., mode_idx] = self.LG_mode(p, l)
         print("Finished calculating LG modes")
 
+    # def _precalculate_c_pl(self):
+    #     self.c_pl_values = np.zeros((len(self.modes)), dtype=complex)
+    #     dx = self.x[0, 1] - self.x[0, 0]
+    #     for i in range(len(self.modes)):
+    #         self.c_pl_values[i] = np.sum(
+    #             np.conj(self.LG_modes[..., i]) * self.input_field
+    #         ) * dx**2
+    #     print("Finished calculating coefficients")
     def _precalculate_c_pl(self):
-        self.c_pl_values = np.zeros((len(self.modes)), dtype=complex)
         dx = self.x[0, 1] - self.x[0, 0]
-        for i in range(len(self.modes)):
-            self.c_pl_values[i] = np.sum(
-                np.conj(self.LG_modes[..., i]) * self.input_field
-            ) * dx**2
+        self.c_pl_values = np.einsum("ijk,ij->k",np.conj(self.LG_modes),self.input_field)*(dx)**2
         print("Finished calculating coefficients")
         
 
@@ -298,9 +314,9 @@ class SelfImaging:
         weights = self.c_pl_values * np.exp(1j * self.beta_LG_values * z)
         output_field = np.einsum('ijk,k->ij', self.LG_modes, weights)
         return output_field
-
+#na konzultaci - puvodni metoda 5.85 s, nova 4.07 s s 1000x1000 polem
 # %%
-x = np.linspace(-10, 10, 1000) #um
+x = np.linspace(-10, 10, 500) #um
 X,Y = np.meshgrid(x,x)
 # fiber
 NA = 0.4
@@ -311,7 +327,7 @@ lam = 0.532 #um
 k = 2*np.pi/lam
 
 # plane wave:
-theta = np.deg2rad(10)
+theta = np.deg2rad(5)
 phi_k = np.deg2rad(0)
 kx = k*np.sin(theta)*np.cos(phi_k)
 ky = k*np.sin(theta)*np.sin(phi_k)
@@ -321,13 +337,20 @@ field = np.exp(1j* (kx*X+ky*Y))
 # distance along the fiber axis where we want to evaluate the field
 zf = np.pi*b/2
 L_rep = 2*np.pi*b-np.pi*R*NA/(2*k*n0)
-z=3*L_rep+zf
+z=20*L_rep+zf
 z=0
+import time
+t1 = time.perf_counter()
 image = SelfImaging(field,k,n0,b,x,R)
-wave = image.calculate_field(z)
-
+t2 = time.perf_counter()
+print(f"calculation took {t2-t1} s")
+#%%
+wave = image.calculate_field(z=0)
 plot = hue.Hue(wave,R)
 plot.plot_hue_amplitude()
+
+# plot = hue.Hue(image.LG_modes[:,:,8],R)
+# plot.plot_hue_amplitude()
 
 plt.figure(figsize=(7, 6))
 plt.imshow(np.abs(wave)**2, extent=(-10, 10, -10, 10), cmap="viridis")

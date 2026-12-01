@@ -3,3 +3,6 @@
 *.png
 .DS_Store
 *.pyc
+CLAUDE.md
+.claude/
+graphify-out/

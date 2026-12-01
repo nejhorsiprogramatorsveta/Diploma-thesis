@@ -19,6 +19,16 @@ class Hue:
         )
         return relative_amplitude, phase_amplitude_rgb
     def plot_hue_amplitude(self, extent=(-10, 10, -10, 10), cmap="hsv"):
+        """
+        Plot the field amplitude (left) and a phase-amplitude hue image (right).
+
+        Parameters
+        ----------
+        extent : tuple of float
+            (xmin, xmax, ymin, ymax) of the plotted area in um.
+        cmap : str
+            Colormap for the phase colorbar.
+        """
         relative_amplitude, phase_amplitude_rgb = self.prepare_hue_amplitude()
         fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
         fig.suptitle(f"Hue and amplitude visualization")
@@ -37,7 +47,7 @@ class Hue:
         axes[1].set_title("Hue: phase | Brightness: relative amplitude")
         # Show the phase-to-hue key at full brightness.
         phase_key = plt.cm.ScalarMappable(
-            norm=plt.Normalize(vmin=-np.pi, vmax=np.pi), cmap="hsv",
+            norm=plt.Normalize(vmin=-np.pi, vmax=np.pi), cmap=cmap,
         )
         phase_colorbar = fig.colorbar(phase_key, ax=axes[1], label="Phase (rad; full brightness)")
         phase_colorbar.set_ticks([-np.pi, 0, np.pi], labels=[r"$-\pi$", "0", r"$\pi$"])
