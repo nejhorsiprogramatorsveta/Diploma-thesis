@@ -9,210 +9,6 @@ from matplotlib.animation import FuncAnimation
 import hue
 
 
-#%% ############## dopad rovinne vlny pod obecnym uhlem ##############
-
-class Planewave:
-    def __init__(self, 
-                 A : float,
-                 k : float,
-                 n0 :float,
-                 b :float, 
-                 x :float,
-                 R :float,
-                 theta :float,
-                 phi_k : float,
-                 z :float, ):
-        self.A = A
-        self.k = k
-        self.n0 = n0
-        self.b = b
-        self.x = x
-        self.R = R
-        self.theta = theta
-        self.z = z
-        self.alpha = k * n0/b
-        self.phi_k = phi_k
-        self.kx = self.k * np.sin(self.theta) * np.cos(self.phi_k)
-        self.ky = self.k * np.sin(self.theta) * np.sin(self.phi_k)
-        self.k_perp = np.hypot(self.kx, self.ky)
-        self.modes = self.allowed_modes()
-        self._precalculate_beta_LG()
-        self._precalculate_c_pl()
-        self._precalculate_fields()
-        
-
-    def beta_LG(self, p : int, l : int):
-        return np.sqrt(self.k**2 * self.n0**2 - 2 * self.alpha*(2*p + abs(l) + 1))
-
-    def K_pl(self,p : int, l : int ):
-        return np.sqrt(self.alpha * factorial(p) / (np.pi * factorial( p + abs(l))))
-
-    def F_pl(self, p : int, l : int, r : np.ndarray) -> np.ndarray:
-        u_lp = (self.alpha * r**2)**(abs(l)/2)*\
-                np.exp(-self.alpha * r**2 / 2)*\
-                sp.special.eval_genlaguerre(p, abs(l), self.alpha * r**2)
-        
-        return self.K_pl(p, l) * u_lp
-    def c_pl(self, p : int, l : int, r : np.ndarray) -> float:
-        integrand = sp.special.jv(l, self.k_perp * r)*self.F_pl(p, l, r) * r
-        return  self.A * 2 * np.pi * np.exp(-1j * l * self.phi_k) *\
-              (1j)**l * sp.integrate.simpson(integrand, x=r)
-
-    def allowed_modes(self):
-        N_limit = self.alpha * self.R**2 / 2 - 1
-        N_max = int(np.ceil(N_limit)) - 1
-        modes = []
-        for l in range(-N_max, N_max + 1):
-            p_max = (N_max - abs(l)) // 2
-
-            for p in range(p_max + 1):
-                modes.append((p, l))
-        self.modes = modes
-        return modes
-    
-    def _precalculate_beta_LG(self):
-        self.beta_LG_values = np.zeros((len(self.modes)), dtype=float)
-        for i, (p, l) in enumerate(self.modes):
-            self.beta_LG_values[i] = self.beta_LG(p, l)
-        print("Finished calculating Betas")
-
-    def _precalculate_c_pl(self):
-        r_cpl = np.linspace(0, self.R*1.1, 4001)
-        self.c_pl_values = np.zeros((len(self.modes)), dtype=complex)
-        for i, (p, l) in enumerate(self.modes):
-            self.c_pl_values[i] = self.c_pl(p, l, r_cpl)
-        print("Finished calculating coefficients")
-
-    def _precalculate_fields(self):
-        X, Y = np.meshgrid(self.x, self.x)
-        r = np.sqrt(X**2 + Y**2)
-        phi = np.arctan2(Y, X)
-
-        self.fields = np.empty((len(self.x), len(self.x), len(self.modes)), dtype=complex)
-        for mode_idx, (p, l) in enumerate(self.modes):
-            self.fields[..., mode_idx] = self.F_pl(p, l, r) * np.exp(1j * l * phi)
-        print("Finished calculating fields")
-    def calculate_field(self) -> np.ndarray:
-        weights = self.c_pl_values * np.exp(1j * self.beta_LG_values * self.z)
-        output_field = np.einsum('ijk,k->ij', self.fields, weights)
-        return output_field
-
-# %%
-x = np.linspace(-10, 10, 1000) #um
-
-# fiber
-NA = 0.4
-b = 80 #um
-R = 6 #um; core-boundary guide for the plots, independent of b
-
-n0 = NA*b/R
-lam = 0.532 #um
-k = 2*np.pi/lam
-
-# plane wave:
-A = 1
-theta = np.deg2rad(10)
-phi_k = np.deg2rad(0)
-# distance along the fiber axis where we want to evaluate the field
-zf = np.pi*b/2
-L_rep = 2*np.pi*b-np.pi*R*NA/(2*k*n0)
-z=3*L_rep+zf
-z=0
-
-wave = Planewave(A, k, n0, b, x, R, theta, phi_k, z)
-field = wave.calculate_field()
-
-plot = hue.Hue(field, R)
-plot.plot_hue_amplitude(extent=(-10, 10, -10, 10), cmap="hsv")
-
-plt.figure(figsize=(7, 6))
-plt.imshow(np.abs(field)**2, extent=(-10, 10, -10, 10), cmap="viridis")
-plt.gca().add_patch(
-    plt.Circle((0, 0), R, color="red", fill=False, linewidth=2)
-)
-plt.xlabel("x (um)")
-plt.ylabel("y (um)")
-plt.title(f"Plane wave in fiber at z={wave.z:.1f} um, theta={np.rad2deg(theta):.1f} deg, phi_k={np.rad2deg(phi_k):.1f} deg")
-plt.show()
-
-#%%
-
-x = np.linspace(-10, 10, 1000)  # um
-X, Y = np.meshgrid(x, x)
-theta = np.deg2rad(60)
-phi_k = np.deg2rad(0)
-# Polohy podél vlákna, rovněž v mikrometrech.
-z_values = np.linspace(0, 4*zf, 200)  # um
-
-# 1. Předem vypočítáme intenzitu pro všechny polohy z.
-intensities = []
-wave = Planewave(A, k, n0, b, x, R, theta, phi_k, 0)
-print(f"Field precomputed for {len(z_values)} z-values.")
-
-for z in tqdm.tqdm(z_values):
-    wave.z = z
-    field = wave.calculate_field()
-    intensity = np.abs(field)**2
-    intensities.append(intensity)
-
-intensities = np.asarray(intensities)
-
-# 2. Jedna společná normalizace pro celou animaci.
-global_max = np.max(intensities)
-
-if global_max == 0:
-    raise ValueError("Intenzita je ve všech snímcích nulová.")
-
-relative_intensities = intensities / global_max
-
-# 3. Připravíme obrázek a barevnou škálu.
-fig, ax = plt.subplots(figsize=(7, 6))
-
-image = ax.imshow(
-    relative_intensities[0],
-    extent=(x[0], x[-1], x[0], x[-1]),
-    origin="lower",
-    cmap="viridis",
-    vmin=0,
-    vmax=1,
-    interpolation="nearest",
-)
-
-# Červená kružnice vyznačuje poloměr jádra.
-core_boundary = plt.Circle(
-    (0, 0), R,
-    color="red",
-    fill=False,
-    linewidth=2,
-    label=f"Poloměr jádra R = {R} um",
-)
-ax.add_patch(core_boundary)
-
-ax.set_xlabel("x (um)")
-ax.set_ylabel("y (um)")
-ax.set_aspect("equal")
-ax.legend(loc="upper right")
-
-title = ax.set_title(f"Relativní intenzita, z = {z_values[0]:.1f} um")
-colorbar = fig.colorbar(image, ax=ax)
-colorbar.set_label("Relativní intenzita")
-
-# 4. Při každém snímku změníme pouze data obrázku a titulek.
-def update(frame):
-    image.set_data(relative_intensities[frame])
-    title.set_text(f"Relativní intenzita, z = {z_values[frame]:.1f} um")
-    return image, title
-
-animation = FuncAnimation(
-    fig,
-    update,
-    frames=len(z_values),
-    interval=80,       # prodleva mezi snímky v ms
-    blit=False,
-    repeat=True,
-)
-# animation.save(f"intensity_{np.round(np.rad2deg(theta))}_{np.round(np.rad2deg(phi_k))}.gif", writer="pillow", fps=12)
-plt.show()
 #%%
 class SelfImaging:
     def __init__(self, field, k, n0, b, x, R):
@@ -344,7 +140,6 @@ t1 = time.perf_counter()
 image = SelfImaging(field,k,n0,b,x,R)
 t2 = time.perf_counter()
 print(f"calculation took {t2-t1} s")
-#%%
 wave = image.calculate_field(z=0)
 plot = hue.Hue(wave,R)
 plot.plot_hue_amplitude()
@@ -360,6 +155,88 @@ plt.gca().add_patch(
 plt.xlabel("x (um)")
 plt.ylabel("y (um)")
 plt.title(f"Plane wave in fiber at z={image.z:.1f} um, theta={np.rad2deg(theta):.1f} deg, phi_k={np.rad2deg(phi_k):.1f} deg")
+plt.show()
+#%%
+x = np.linspace(-10, 10, 500)  # um
+X, Y = np.meshgrid(x, x)
+theta = np.deg2rad(26)
+phi_k = np.deg2rad(0)
+kx = k*np.sin(theta)*np.cos(phi_k)
+ky = k*np.sin(theta)*np.sin(phi_k)
+
+field = np.exp(1j* (kx*X+ky*Y))
+# Polohy podél vlákna, rovněž v mikrometrech.
+z_values = np.linspace(0, 4*zf, 200)  # um
+
+# 1. Předem vypočítáme intenzitu pro všechny polohy z.
+intensities = []
+wave = SelfImaging(field,k,n0,b,x,R)
+print(f"Field precomputed for {len(z_values)} z-values.")
+
+for z in tqdm.tqdm(z_values):
+    wave.z = z
+    field = wave.calculate_field(z=z)
+    intensity = np.abs(field)**2
+    intensities.append(intensity)
+
+intensities = np.asarray(intensities)
+
+# 2. Jedna společná normalizace pro celou animaci.
+global_max = np.max(intensities)
+
+if global_max == 0:
+    raise ValueError("Intenzita je ve všech snímcích nulová.")
+
+relative_intensities = intensities / global_max
+
+# 3. Připravíme obrázek a barevnou škálu.
+fig, ax = plt.subplots(figsize=(7, 6))
+
+image = ax.imshow(
+    relative_intensities[0],
+    extent=(x[0], x[-1], x[0], x[-1]),
+    origin="lower",
+    cmap="viridis",
+    vmin=0,
+    vmax=1,
+    interpolation="nearest",
+)
+
+# Červená kružnice vyznačuje poloměr jádra.
+core_boundary = plt.Circle(
+    (0, 0), R,
+    color="red",
+    fill=False,
+    linewidth=2,
+    label=f"Poloměr jádra R = {R} um",
+)
+ax.add_patch(core_boundary)
+
+ax.set_xlabel("x (um)")
+ax.set_ylabel("y (um)")
+ax.set_aspect("equal")
+ax.legend(loc="upper right")
+
+title = ax.set_title(f"Relativní intenzita, z = {z_values[0]:.1f} um")
+colorbar = fig.colorbar(image, ax=ax)
+colorbar.set_label("Relativní intenzita")
+
+# 4. Při každém snímku změníme pouze data obrázku a titulek.
+def update(frame):
+    image.set_data(relative_intensities[frame])
+    title.set_text(f"Relativní intenzita, z = {z_values[frame]:.1f} um")
+    return image, title
+
+animation = FuncAnimation(
+    fig,
+    update,
+    frames=len(z_values),
+    interval=80,       # prodleva mezi snímky v ms
+    blit=False,
+    repeat=True,
+)
+#%%
+animation.save(f"plots/intensity_{np.round(np.rad2deg(theta))}_{np.round(np.rad2deg(phi_k))}.gif", writer="pillow", fps=12)
 plt.show()
 
 # %%
