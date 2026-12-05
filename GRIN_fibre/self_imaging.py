@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # code_src/
 import plot_scripts.hue as hue
+import plot_scripts.gif_animation as gif_animation
 
 
 #%%
@@ -145,7 +146,7 @@ t2 = time.perf_counter()
 print(f"calculation took {t2-t1} s")
 
 wave = image.calculate_field(z=0)
-hue.plot_hue_amplitude(wave, R=R, x=x, true_intensity=False)
+hue.plot_hue_amplitude(wave, R=R, x=x, normalize=True)
 plt.show()
 
 # hue.plot_hue_amplitude(image.LG_modes[:,:,8], R=R, x=x)
@@ -184,9 +185,9 @@ for z in tqdm.tqdm(z_values):
     intensities.append(intensity)
 
 intensities = np.asarray(intensities)
-from plot_scripts.gif_animation import GifAnimation
-gif_anim = GifAnimation(intensities, x=x)
-gif_anim.z_evolution_gif(z_values, R, save=True, filename=f"intensity_evolution_test.gif", true_intensity=False)
+gif_animation.intensity_gif(intensities, z_values, R=R, x=x,
+                            filename="intensity_evolution_test.gif", normalize=True)
+plt.show()
 
 
 

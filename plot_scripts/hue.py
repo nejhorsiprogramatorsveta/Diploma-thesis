@@ -1,26 +1,50 @@
 """
-Vykresleni komplexniho pole: faze = barva (cyklicka colormapa), amplituda = jas.
+Plotting of complex 2D fields: phase -> colour (cyclic colormap), amplitude -> brightness.
 
-Funkce kresli do zadanych os (jako matplotlib) a nevolaji plt.show(),
-o zobrazeni nebo ulozeni obrazku rozhoduje volajici.
+All functions draw into the given Axes (matplotlib style), never call ``plt.show()``
+and leave displaying / saving to the caller.
 
-    plot(field, ...)                        jedno pole do jedne osy
-    plot_hue_amplitude(field, ...)          vlevo amplituda, vpravo hue
-    plot_polarization(E_minus, E_plus, ...) E_- a E_+ vedle sebe se spolecnou skalou
+Public API
+----------
+to_rgb(field, vmax, cmap)
+    Complex array -> RGB image. Used by ``plot`` and by ``gif_animation.hue_gif``.
+plot(field, ...)
+    One field into one Axes.
+plot_hue_amplitude(field, ...)
+    One field in two panels: amplitude (left) and hue image (right).
+plot_polarization(E_minus, E_plus, ...)
+    Hue images of both circular components side by side.
+
+Colour-scale reference
+----------------------
+Every image is scaled against a reference value ``vmax``:
+
+* hue images: brightness = ``clip(|field| / vmax, 0, 1)`` (linear in amplitude),
+* amplitude panel: colour scale ``0 .. vmax`` (or ``0 .. 1`` after dividing by ``vmax``).
+
+``vmax`` is either passed explicitly (always wins) or computed from the data.
+Functions with several panels choose how it is computed via ``scale``:
+
+* ``"global"`` -- one ``vmax`` = maximum over all panels; panels are directly comparable
+  (a weaker field is darker),
+* ``"panel"``  -- every panel uses its own maximum; every field is fully visible,
+  but brightness cannot be compared between panels.
 """
 import numpy as np
 import matplotlib.pyplot as plt
 
+STATIC_SCALES = ("global", "panel")
+
 
 def _extent_from(x, extent):
-    """Z 1D osy mrizky x udela extent (xmin, xmax, ymin, ymax); jinak vrati zadany extent."""
+    """Return ``(x[0], x[-1], x[0], x[-1])`` if ``x`` is given (square grid), else ``extent``."""
     if x is not None:
         return (x[0], x[-1], x[0], x[-1])
     return extent
 
 
 def _decorate(ax, R, x, extent):
-    """Kruznice jadra, popisky a meze os, spolecne pro vsechny panely."""
+    """Draw the core circle (radius ``R``, if given), set axis limits and axis labels."""
     if R is not None:
         ax.add_patch(plt.Circle(
             (0, 0), R, fill=False, edgecolor="white", linestyle="--", linewidth=1.5,
@@ -34,43 +58,96 @@ def _decorate(ax, R, x, extent):
         ax.set_ylabel("y (um)")
 
 
+def _check_scale(scale, allowed):
+    """Raise ``ValueError`` if ``scale`` is not one of ``allowed``."""
+    if scale not in allowed:
+        raise ValueError(f"scale must be one of {allowed}, got {scale!r}.")
+
+
+def to_rgb(field, vmax=None, cmap="hsv"):
+    """
+    Convert a complex array to an RGB image (phase -> colour, amplitude -> brightness).
+
+    Parameters
+    ----------
+    field : ndarray of complex, shape (Ny, Nx)
+        Field to colour. A real array is accepted (phase is then 0 or pi).
+    vmax : float or None, default None
+        Reference amplitude. Brightness = ``clip(|field| / vmax, 0, 1)``, i.e. linear in
+        amplitude (not intensity); pixels with ``|field| >= vmax`` get full brightness.
+        ``None``: ``vmax = max(|field|)`` of this array. If ``vmax == 0`` the image is black.
+    cmap : str, default "hsv"
+        Matplotlib colormap name used for the phase. Phase -pi maps to the start of the
+        colormap, +pi to its end, so the colormap should be cyclic
+        ("hsv", "twilight", "twilight_shifted").
+
+    Returns
+    -------
+    ndarray of float, shape (Ny, Nx, 3), values in [0, 1]
+        RGB image for ``ax.imshow`` / ``AxesImage.set_data``.
+    """
+    amplitude = np.abs(field)
+    if vmax is None:
+        vmax = amplitude.max()
+    brightness = np.clip(amplitude / vmax, 0, 1) if vmax > 0 else np.zeros_like(amplitude)
+
+    # phase in (-pi, pi] -> (0, 1] -> colour at full brightness, then darkened by amplitude
+    phase = np.angle(field)
+    rgb = plt.get_cmap(cmap)((phase + np.pi) / (2*np.pi))[..., :3]
+    return rgb * brightness[..., None]
+
+
 def plot(field, R=None, x=None, extent=None, ax=None, cmap="hsv", vmax=None, colorbar=True):
     """
-    Komplexni pole jako obrazek: faze = barva (cmap), amplituda = jas.
-    Kresli do ax (bez ax do aktualni osy, jako plt.imshow). plt.show() nevola.
+    Draw one complex field into one Axes as a hue image (phase -> colour, amplitude -> brightness).
 
-    field    : 2D komplexni pole z mrizky np.meshgrid(x, x)
-    R        : polomer jadra (bila kruznice); None = bez kruznice
-    x        : 1D osa mrizky; z ni se dopocita extent
-    extent   : (xmin, xmax, ymin, ymax), jen kdyz neni zadano x; bez obou jsou osy v pixelech
-    ax       : osa matplotlibu, do ktere se kresli
-    cmap     : kruhova barevna mapa pro fazi ("hsv", "twilight", ...)
-    vmax     : amplituda, ktera odpovida plnemu jasu; None = maximum tohoto pole
-    colorbar : jestli pridat stupnici faze
+    Behaves like ``plt.imshow``: draws into ``ax``, creates no figure of its own
+    (unless none exists) and does not call ``plt.show()``.
 
-    Vraci objekt obrazku z ax.imshow.
+    Parameters
+    ----------
+    field : ndarray of complex, shape (Ny, Nx)
+        Field sampled on ``np.meshgrid(x, x)``: row index = y, column index = x.
+        Drawn with ``origin="lower"``, i.e. row 0 (smallest y) at the bottom.
+    R : float or None, default None
+        Core radius in the units of ``x``; draws a white dashed circle centred at (0, 0)
+        with a legend label. ``None``: no circle.
+    x : 1D ndarray or None, default None
+        Grid axis the field was sampled on. Sets ``extent = (x[0], x[-1], x[0], x[-1])``
+        (square grid assumed) and the axis labels "x (um)", "y (um)". Overrides ``extent``.
+    extent : tuple (xmin, xmax, ymin, ymax) or None, default None
+        Axis range, used only if ``x is None``. If both are ``None`` the axes are in pixels
+        and unlabelled.
+    ax : matplotlib.axes.Axes or None, default None
+        Target Axes. ``None``: ``plt.gca()``.
+    cmap : str, default "hsv"
+        Cyclic colormap for the phase (see ``to_rgb``); also used for the phase colorbar.
+    vmax : float or None, default None
+        Reference amplitude for full brightness (see ``to_rgb``).
+        ``None``: maximum of ``|field|``. Pass the same value to several calls to make
+        their brightness comparable.
+    colorbar : bool, default True
+        Add a phase colorbar (-pi .. pi, colours at full brightness) next to ``ax``.
+
+    Returns
+    -------
+    matplotlib.image.AxesImage
+        The drawn image; update it with ``image.set_data(to_rgb(new_field, vmax, cmap))``.
+
+    Examples
+    --------
+    >>> hue.plot(E_mz, R=R, x=x)
+    >>> plt.show()
     """
     if ax is None:
         ax = plt.gca()
     extent = _extent_from(x, extent)
 
-    # jas: amplituda normovana na vmax (stejne vmax pro vic poli = spolecna skala)
-    amplitude = np.abs(field)
-    if vmax is None:
-        vmax = amplitude.max()
-    brightness = np.clip(amplitude / vmax, 0, 1) if vmax > 0 else amplitude
-
-    # barva: faze z intervalu (-pi, pi) prevedena na (0, 1) a poslana do cmap
-    phase = np.angle(field)
-    colormap = plt.get_cmap(cmap)
-    rgb = colormap((phase + np.pi) / (2*np.pi))[..., :3]   # (Ny, Nx, 3), plna barva
-    rgb = rgb * brightness[..., None]                      # ztmaveni podle amplitudy
-
-    # origin="lower": radek 0 pole (nejmensi y) je dole, jako v meshgrid
+    rgb = to_rgb(field, vmax=vmax, cmap=cmap)
     image = ax.imshow(rgb, extent=extent, origin="lower", interpolation="nearest")
 
     if colorbar:
-        phase_key = plt.cm.ScalarMappable(norm=plt.Normalize(-np.pi, np.pi), cmap=colormap)
+        phase_key = plt.cm.ScalarMappable(norm=plt.Normalize(-np.pi, np.pi), cmap=cmap)
         cbar = ax.figure.colorbar(phase_key, ax=ax, label="Phase (rad; full brightness)")
         cbar.set_ticks([-np.pi, 0, np.pi], labels=[r"$-\pi$", "0", r"$\pi$"])
 
@@ -79,17 +156,51 @@ def plot(field, R=None, x=None, extent=None, ax=None, cmap="hsv", vmax=None, col
 
 
 def plot_hue_amplitude(field, R=None, x=None, extent=None, axes=None, cmap="hsv",
-                       true_intensity=False, vmax=None):
+                       normalize=True, vmax=None):
     """
-    Vlevo amplituda pole (viridis), vpravo hue obrazek (faze = barva, amplituda = jas).
+    Draw one complex field in two panels: amplitude ``|field|`` (left) and hue image (right).
 
-    axes           : dvojice os (ax_amplituda, ax_hue); None = vytvori novy obrazek 1 x 2
-    true_intensity : False -> vlevo |psi| / vmax (colorbar 0 az 1),
-                     True  -> vlevo nenormovane |psi| (colorbar 0 az vmax)
-    vmax           : amplituda pro plny jas / horni mez colorbaru; None = maximum pole
-    ostatni argumenty jako u plot()
+    Both panels use the same reference amplitude ``vmax``. Does not call ``plt.show()``.
 
-    Vraci (fig, axes).
+    Parameters
+    ----------
+    field : ndarray of complex, shape (Ny, Nx)
+        Field sampled on ``np.meshgrid(x, x)`` (see ``plot``).
+    R : float or None, default None
+        Core radius; dashed circle in both panels, legend in the right panel.
+        ``None``: no circle, no legend.
+    x : 1D ndarray or None, default None
+        Grid axis; sets ``extent`` and axis labels (see ``plot``). Overrides ``extent``.
+    extent : tuple (xmin, xmax, ymin, ymax) or None, default None
+        Axis range, used only if ``x is None``; pixels if both are ``None``.
+    axes : sequence of two Axes or None, default None
+        ``(ax_amplitude, ax_hue)``. ``None``: new 1 x 2 figure (11 x 4.5 in) with the
+        title "Hue and amplitude visualization".
+    cmap : str, default "hsv"
+        Cyclic colormap for the phase in the right panel. The left panel is always "viridis".
+    normalize : bool, default True
+        Units of the left (amplitude) panel only. Note that it shows the amplitude
+        ``|field|``, not the intensity ``|field|**2``.
+
+        * ``True``  -- plots ``|field| / vmax``; colour scale 0 .. 1.
+        * ``False`` -- plots ``|field|`` in the field's own units; colour scale 0 .. vmax.
+
+        The image looks the same in both cases; only the colorbar values differ.
+        The hue panel is always relative to ``vmax``.
+    vmax : float or None, default None
+        Reference amplitude for both panels: top of the left colour scale (larger values
+        saturate) and full brightness in the right panel. ``None``: maximum of ``|field|``.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    axes : sequence of two Axes
+        ``(ax_amplitude, ax_hue)``.
+
+    Examples
+    --------
+    >>> hue.plot_hue_amplitude(E_mz, R=R, x=x, normalize=False)
+    >>> plt.show()
     """
     if axes is None:
         fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
@@ -101,24 +212,21 @@ def plot_hue_amplitude(field, R=None, x=None, extent=None, axes=None, cmap="hsv"
     amplitude = np.abs(field)
     if vmax is None:
         vmax = amplitude.max()
+    ref = vmax if vmax > 0 else 1.0           # all-zero field: avoid division by zero
 
-    if true_intensity:
-        plotted_amplitude = amplitude
-        amplitude_vmax = vmax
-        amplitude_title = "Wave amplitude"
-        amplitude_label = r"$|\psi|$"
+    if normalize:
+        plotted, top = amplitude / ref, 1.0
+        title, label = "Relative wave amplitude", r"$|\psi| / v_{max}$"
     else:
-        plotted_amplitude = amplitude / vmax if vmax > 0 else amplitude
-        amplitude_vmax = 1
-        amplitude_title = "Relative wave amplitude"
-        amplitude_label = r"$|\psi| / \max|\psi|$"
+        plotted, top = amplitude, ref
+        title, label = "Wave amplitude", r"$|\psi|$"
 
     amplitude_image = axes[0].imshow(
-        plotted_amplitude, extent=extent, origin="lower",
-        cmap="viridis", vmin=0, vmax=amplitude_vmax, interpolation="nearest",
+        plotted, extent=extent, origin="lower",
+        cmap="viridis", vmin=0, vmax=top, interpolation="nearest",
     )
-    axes[0].set_title(amplitude_title)
-    fig.colorbar(amplitude_image, ax=axes[0], label=amplitude_label)
+    axes[0].set_title(title)
+    fig.colorbar(amplitude_image, ax=axes[0], label=label)
     _decorate(axes[0], R, x, extent)
 
     plot(field, R=R, x=x, extent=extent, ax=axes[1], cmap=cmap, vmax=vmax)
@@ -130,30 +238,77 @@ def plot_hue_amplitude(field, R=None, x=None, extent=None, axes=None, cmap="hsv"
 
 
 def plot_polarization(E_minus, E_plus, R=None, x=None, extent=None, axes=None, cmap="hsv",
-                      vmax=None):
+                      scale="global", vmax=None):
     """
-    Kruhove slozky vektoroveho pole vedle sebe se SPOLECNOU skalou jasu,
-    takze je videt, ktera polarizace je slabsi.
+    Draw both circular components of a vector field side by side as hue images.
 
-    E_minus, E_plus : 2D komplexni pole slozek sigma = -1 a sigma = +1
-    axes            : dvojice os (ax_minus, ax_plus); None = vytvori novy obrazek 1 x 2
-    vmax            : amplituda pro plny jas; None = maximum z obou slozek
-    ostatni argumenty jako u plot()
+    Left panel: ``E_minus`` (sigma = -1), right panel: ``E_plus`` (sigma = +1).
+    Does not call ``plt.show()``.
 
-    Vraci (fig, axes).
+    Parameters
+    ----------
+    E_minus : ndarray of complex, shape (Ny, Nx)
+        Component along ``e_- = (x_hat - i y_hat) / sqrt(2)``,
+        i.e. ``E_minus = (Ex + i Ey) / sqrt(2)``.
+    E_plus : ndarray of complex, shape (Ny, Nx)
+        Component along ``e_+ = (x_hat + i y_hat) / sqrt(2)``,
+        i.e. ``E_plus = (Ex - i Ey) / sqrt(2)``. Same shape as ``E_minus``.
+    R : float or None, default None
+        Core radius; dashed circle in both panels. ``None``: no circle.
+    x : 1D ndarray or None, default None
+        Grid axis; sets ``extent`` and axis labels (see ``plot``). Overrides ``extent``.
+    extent : tuple (xmin, xmax, ymin, ymax) or None, default None
+        Axis range, used only if ``x is None``; pixels if both are ``None``.
+    axes : sequence of two Axes or None, default None
+        ``(ax_minus, ax_plus)``. ``None``: new 1 x 2 figure (11 x 4.5 in).
+    cmap : str, default "hsv"
+        Cyclic colormap for the phase (see ``to_rgb``).
+    scale : {"global", "panel"}, default "global"
+        How the reference amplitude (full brightness) is chosen when ``vmax is None``:
+
+        * ``"global"`` -- ``max(|E_minus|.max(), |E_plus|.max())`` for both panels;
+          the weaker polarization is visibly darker.
+        * ``"panel"``  -- each panel uses its own maximum; both components are fully
+          bright, their brightness is not comparable.
+    vmax : float or None, default None
+        Explicit reference amplitude for both panels; overrides ``scale``.
+        Useful to keep brightness comparable across several calls (e.g. different z).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    axes : sequence of two Axes
+        ``(ax_minus, ax_plus)``.
+
+    Raises
+    ------
+    ValueError
+        If ``scale`` is not "global" or "panel".
+
+    Examples
+    --------
+    >>> hue.plot_polarization(E_mz, E_pz, R=R, x=x)                  # comparable brightness
+    >>> hue.plot_polarization(E_mz, E_pz, R=R, x=x, scale="panel")   # each fully visible
+    >>> plt.show()
     """
+    _check_scale(scale, STATIC_SCALES)
     if axes is None:
         fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
     else:
         fig = axes[0].figure
     extent = _extent_from(x, extent)
 
-    if vmax is None:
-        vmax = max(np.abs(E_minus).max(), np.abs(E_plus).max())
+    if vmax is not None:
+        refs = (vmax, vmax)
+    elif scale == "global":
+        common = max(np.abs(E_minus).max(), np.abs(E_plus).max())
+        refs = (common, common)
+    else:  # "panel"
+        refs = (np.abs(E_minus).max(), np.abs(E_plus).max())
 
-    plot(E_minus, R=R, x=x, extent=extent, ax=axes[0], cmap=cmap, vmax=vmax)
+    plot(E_minus, R=R, x=x, extent=extent, ax=axes[0], cmap=cmap, vmax=refs[0])
     axes[0].set_title(r"$E_{-}$  ($\sigma=-1$)")
-    plot(E_plus, R=R, x=x, extent=extent, ax=axes[1], cmap=cmap, vmax=vmax)
+    plot(E_plus, R=R, x=x, extent=extent, ax=axes[1], cmap=cmap, vmax=refs[1])
     axes[1].set_title(r"$E_{+}$  ($\sigma=+1$)")
 
     return fig, axes

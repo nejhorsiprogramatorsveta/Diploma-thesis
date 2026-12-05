@@ -175,12 +175,14 @@ class OperatorPropagation:
         self.c_minus = np.einsum("ijk,ij->k",np.conj(self.fibre.LG_modes),self.E_minus)*(dx)**2
         self.c_plus = np.einsum("ijk,ij->k",np.conj(self.fibre.LG_modes),self.E_plus)*(dx)**2
         self.c_in = np.concatenate([self.c_minus, self.c_plus])   # 0..N-1: sigma=-1, N..2N-1: sigma=+1
+        print("Finished calculating c_in")
         return self.c_in
 
     def calculate_eigens(self):
         beta2, self.V = np.linalg.eig(self.B2)        # B^2 V = V Lambda, sloupec V[:, k] je mod vlakna k
         self.beta = np.sqrt(beta2.astype(complex))    # propagacni konstanty beta_k
         self.a = np.linalg.solve(self.V, self.c_in)   # V a = c_in  ->  sily modu a_k
+        print("Finished calculating eegenvalues and eigenvectors")
 
     def calculate_field(self, z):
         a_z = self.a * np.exp(1j * self.beta * z)     # a_k(z) = a_k exp(i beta_k z)
@@ -189,8 +191,29 @@ class OperatorPropagation:
         E_plus_z  = np.einsum("ijk,k->ij", self.fibre.LG_modes, c_z[self.N:])   # sigma=+1
         return E_minus_z, E_plus_z
 
+    def calculate_fields(self, z_values):
+        """
+        Pole pro vsechna z najednou (davka). Vraci E_minus, E_plus tvaru (Nz, Ny, Nx).
+        """
+        z_values = np.asarray(z_values)
+        Nz = len(z_values)
+        Ny, Nx, N = self.fibre.LG_modes.shape
 
+        # krok 5: A[k, n] = a_k exp(i beta_k z_n), sloupec n je a(z_n)
+        A_z = self.a[:, None] * np.exp(1j * np.outer(self.beta, z_values))   # (2N, Nz)
+        # krok 6: sloupec n je c(z_n)
+        C_z = self.V @ A_z                                                    # (2N, Nz)
 
+        # krok 7 pro obe polarizace a vsechna z jednim maticovym nasobenim:
+        # vedle sebe nejdriv vsechna c_-(z_n), pak vsechna c_+(z_n)
+        C_both = np.concatenate([C_z[:N], C_z[N:]], axis=1)                  # (N, 2Nz)
+        LG = self.fibre.LG_modes.reshape(Ny*Nx, N)                            # (Ny*Nx, N), sloupec = mod
+        E_all = LG @ C_both                                                   # (Ny*Nx, 2Nz)
+
+        # sloupec -> snimek: (Ny*Nx, Nz) -> (Nz, Ny, Nx)
+        E_minus = E_all[:, :Nz].T.reshape(Nz, Ny, Nx)
+        E_plus  = E_all[:, Nz:].T.reshape(Nz, Ny, Nx)
+        return E_minus, E_plus
 # %%
 x = np.linspace(-55, 55, 400) #um
 X,Y = np.meshgrid(x,x)
@@ -202,10 +225,10 @@ n0 = NA*b/R
 lam = 0.532 #um
 k = 2*np.pi/lam
 
-
+print(np.pi*b/2)
 
 Fmodes = CalculateFibreModes(k, n0, b, x, R)
-#%%
+#%% ################################# Rovinná vlna #################################
 # plane wave:
 theta = np.deg2rad(5)
 phi_k = np.deg2rad(0)
@@ -213,24 +236,97 @@ kx = k*np.sin(theta)*np.cos(phi_k)
 ky = k*np.sin(theta)*np.sin(phi_k)
 
 field = np.exp(1j* (kx*X+ky*Y))
+
 Em = field
 Ep = field #initial field
 
 propagator = OperatorPropagation(Fmodes, Em, Ep)
-#%%
+#%% pole
 zf = 13*np.pi*b/2
-# z_rot = np.deg2rad(90)*2*k*n0*b**2
+z_rot = np.deg2rad(90)*2*k*n0*b**2
 
-E_mz, E_pz = propagator.calculate_field(zf)
-#%%
+E_mz, E_pz = propagator.calculate_field(z_rot)
+
 
 hue.plot_polarization(E_mz, E_pz, R=R, x=x)
 plt.show()
-hue.plot_hue_amplitude(E_mz, R=R, x=x, cmap="hsv", true_intensity=False)
+hue.plot_hue_amplitude(E_mz, R=R, x=x, cmap="hsv", normalize=True)
 plt.show()
-hue.plot_hue_amplitude(E_pz, R=R, x=x, cmap="hsv", true_intensity=False)
+hue.plot_hue_amplitude(E_pz, R=R, x=x, cmap="hsv", normalize=True)
 plt.show()
 hue.plot(E_mz,R,x=x)
 plt.show()
 
 # %%
+z_rot = np.deg2rad(40)*2*k*n0*b**2
+print(z_rot*1e-6)
+
+z_values = np.linspace(0, z_rot, 100)
+Umz,Upz=propagator.calculate_fields(z_values)
+
+I_mz = np.array(np.abs(Umz)**2)
+I_pz = np.array(np.abs(Upz)**2)
+gif_animation.intensity_gif((I_mz,I_pz), z_values, R=R, x=x,
+                            filename="polarization_I_evolution.gif",
+                            normalize=True, field_num=2)
+plt.show()
+#%% animace
+gif_animation.hue_gif((Umz,Upz), z_values, R=R, x=x,
+                       filename="polarization_hue_evolution.gif",
+                       field_num = 2)
+plt.show()
+#%% ###################### MASKA VE TVARU PISMENE L ###################### 
+X, Y = np.meshgrid(x, x)
+
+vertical = (
+    (X >= -0.55 * R) & (X <= -0.25 * R)
+    & (Y >= -0.50 * R) & (Y <= 0.55 * R)
+)
+
+horizontal = (
+    (X >= -0.55 * R) & (X <= 0.50 * R)
+    & (Y >= -0.50 * R) & (Y <= -0.20 * R)
+)
+
+field_L = (vertical | horizontal).astype(float)
+
+fig, ax = plt.subplots()
+ax.imshow(
+    field_L,
+    extent=(x[0], x[-1], x[0], x[-1]),
+    cmap="gray",
+    vmin=0,
+    vmax=1,
+    interpolation="nearest",
+)
+ax.add_patch(plt.Circle((0, 0), R, fill=False, color="red"))
+ax.set(xlabel="x (µm)", ylabel="y (µm)", title="Vstupní binární maska")
+plt.show()
+
+Ep = field_L
+Em = field_L
+propagator = OperatorPropagation(Fmodes, Em, Ep)
+#%% vykresleni
+z_rot = np.deg2rad(40)*2*k*n0*b**2
+z_fullrot = 4*np.pi*k*n0*b**2
+
+Em_z, Ep_z = propagator.calculate_field(z_fullrot)
+hue.plot_polarization(Em_z, Ep_z, R=R, x=x)
+plt.show()
+#%% animace
+z = np.pi*b/2
+
+import time
+t1 = time.perf_counter()
+z_values = np.linspace(0, 8*z,300)
+print(z_values[0],z_values[-1],3*120/2)
+
+Umz,Upz=propagator.calculate_fields(z_values)
+t2 = time.perf_counter()
+print(f"Finished calculating fields for all z values in {t2-t1:.2f} s")
+#%%
+gif_animation.intensity_gif((np.abs(Umz)**2, np.abs(Upz)**2), z_values, R=R, x=x,
+                            normalize=False,
+                            scale="panel",
+                            filename = "polarization_I_evolution_L_mask.gif",
+                            field_num = 2,fps = 20)
