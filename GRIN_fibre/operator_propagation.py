@@ -219,9 +219,9 @@ x = np.linspace(-55, 55, 400) #um
 X,Y = np.meshgrid(x,x)
 # fiber
 NA = 0.2
-b = 120 #um
 R = 50 #um; core-boundary guide for the plots, independent of b
-n0 = NA*b/R
+n0 = 1.45
+b = n0*R/NA
 lam = 0.532 #um
 k = 2*np.pi/lam
 

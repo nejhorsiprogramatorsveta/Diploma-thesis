@@ -120,9 +120,11 @@ x = np.linspace(-10, 10, 500) #um
 X,Y = np.meshgrid(x,x)
 # fiber
 NA = 0.4
-b = 80 #um
+
 R = 6 #um; core-boundary guide for the plots, independent of b
-n0 = NA*b/R
+n0 = 1.45
+b = n0*R/NA
+
 lam = 0.532 #um
 k = 2*np.pi/lam
 
@@ -136,7 +138,7 @@ field = np.exp(1j* (kx*X+ky*Y))
 
 # distance along the fiber axis where we want to evaluate the field
 zf = np.pi*b/2
-L_rep = 2*np.pi*b-np.pi*R*NA/(2*k*n0)
+L_rep = 2*np.pi*b-np.pi*R*NA/(2*n0)
 z=20*L_rep+zf
 z=0
 import time
